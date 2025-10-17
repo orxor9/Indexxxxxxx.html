@@ -1,0 +1,454 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width,initial-scale=1.0,maximum-scale=1.0,user-scalable=no" />
+<title>JxMx — Universo Móvil</title>
+<style>
+  :root{color-scheme: dark;}
+  html,body{height:100%;margin:0;background:#000;overflow:hidden;font-family:Inter,system-ui,Arial;}
+  #canvas{display:block;width:100vw;height:100vh;touch-action:none}
+  /* Botón mágico de entrada */
+  #enterBtn{
+    position:fixed;left:50%;top:50%;transform:translate(-50%,-50%);
+    z-index:20;
+    background:linear-gradient(135deg, rgba(0,255,230,0.18), rgba(120,60,255,0.18));
+    border:1px solid rgba(255,255,255,0.06);
+    color: #eaffff;
+    padding:14px 22px;
+    font-size:18px;
+    border-radius:18px;
+    backdrop-filter: blur(6px) saturate(120%);
+    box-shadow: 0 8px 30px rgba(80,30,160,0.25), inset 0 1px 0 rgba(255,255,255,0.03);
+    cursor: pointer;
+    text-align:center;
+  }
+  #enterHint{
+    position:fixed; left:50%; top:62%; transform:translateX(-50%);
+    color:rgba(230,230,255,0.7); font-size:12px; z-index:20;
+  }
+
+  /* tréboles (emojis) que caen */
+  .clover {
+    position: fixed;
+    font-size: 22px;
+    pointer-events: none;
+    z-index: 15;
+    will-change: transform, opacity;
+    filter: drop-shadow(0 6px 8px rgba(0,0,0,0.5));
+    animation: fall 1200ms linear forwards;
+  }
+  @keyframes fall {
+    0% { transform: translateY(-10px) scale(0.9); opacity:1; }
+    80% { opacity: 1; }
+    100% { transform: translateY(120vh) scale(1.1); opacity:0; }
+  }
+
+  /* pequeña barra inferior con controles (aparece después de entrar) */
+  #uiBar {
+    position: fixed; left: 8px; right:8px; bottom:12px; z-index: 20;
+    display:flex; justify-content:space-between; gap:8px; align-items:center;
+    pointer-events: auto;
+  }
+  .control {
+    background: rgba(255,255,255,0.03);
+    color: #eaffff;
+    padding:8px 12px;
+    border-radius:12px;
+    font-size:13px;
+    backdrop-filter: blur(6px);
+    border:1px solid rgba(255,255,255,0.03);
+  }
+</style>
+</head>
+<body>
+  <canvas id="canvas"></canvas>
+
+  <!-- Botón mágico obligatorio para permitir audio autoplay en móviles -->
+  <button id="enterBtn">✨ Entrar al universo JxMx ✨</button>
+  <div id="enterHint">Toca para iniciar la música y la experiencia (necesario en móviles)</div>
+
+  <!-- Controles - ocultos hasta iniciar -->
+  <div id="uiBar" style="display:none">
+    <div id="muteBtn" class="control">🔊 Volumen</div>
+    <div id="info" class="control">Toque en palabras para hacer zoom • 🍀 salen al tocar</div>
+  </div>
+
+  <!-- Audio: reemplaza la URL si quieres tu pista propia -->
+  <audio id="bgAudio" loop preload="auto">
+    <!-- Reemplaza esta URL por tu pista ambient preferida si lo deseas -->
+    <source src="https://cdn.jsdelivr.net/gh/Orxor9/music/instant-destiny-like.mp3" type="audio/mpeg">
+  </audio>
+
+<script>
+/* ---------- CONFIGURACIÓN y optimización para MÓVIL ---------- */
+const DPR = Math.min(window.devicePixelRatio || 1, 2); // limitar DPR para rendimiento
+const canvas = document.getElementById('canvas');
+const ctx = canvas.getContext('2d', { alpha: false });
+let W = canvas.width = Math.floor(innerWidth * DPR);
+let H = canvas.height = Math.floor(innerHeight * DPR);
+canvas.style.width = innerWidth + 'px';
+canvas.style.height = innerHeight + 'px';
+ctx.scale(DPR, DPR);
+
+let started = false;
+const bgAudio = document.getElementById('bgAudio');
+bgAudio.volume = 0.55; // volumen inicial agradable
+
+/* ---------- ELEMENTOS UI ---------- */
+const enterBtn = document.getElementById('enterBtn');
+const enterHint = document.getElementById('enterHint');
+const uiBar = document.getElementById('uiBar');
+const muteBtn = document.getElementById('muteBtn');
+muteBtn.addEventListener('click', ()=>{
+  if (bgAudio.paused) { bgAudio.play(); muteBtn.textContent = '🔊 Volumen'; }
+  else { bgAudio.pause(); muteBtn.textContent = '🔈 Silenciado'; }
+});
+
+/* ---------- DATOS: planetas / palabras ---------- */
+/* 3 planetas para máxima fluidez */
+const planetDefs = [
+  {name:'Júpiter', baseColor:'#d9a066', radius: 60},
+  {name:'Tierra', baseColor:'#3a7bd5', radius: 48},
+  {name:'Saturno', baseColor:'#cdb591', radius: 54, hasRing:true}
+];
+
+const wordPool = ['bitolino','tesoro','amor','8','te amo','te extraño','mi bello bito'];
+const WORDS_PER_PLANET = 20; // pedido
+const planets = [];
+
+/* ---------- ESTADO DE RENDIMIENTO ---------- */
+let lastFrame = 0;
+const targetFPS = 60;
+const frameInterval = 1000 / targetFPS;
+
+/* ---------- UTILIDADES ---------- */
+function rand(min,max){ return min + Math.random()*(max-min); }
+
+/* ---------- INICIALIZAR PLANETAS y PALABRAS (todo en objetos JS, dibujado en canvas) ---------- */
+function initLayout(){
+  planets.length = 0;
+  // colocar planetas con buena separación según ancho
+  const margin = 80;
+  const availableW = innerWidth - margin*2;
+  for(let i=0;i<planetDefs.length;i++){
+    const def = planetDefs[i];
+    const x = margin + (i+0.5) * (availableW / planetDefs.length);
+    const y = innerHeight*0.5 + Math.sin(i)*40;
+    const p = {
+      name: def.name,
+      x, y,
+      vx: rand(-0.04,0.04),
+      vy: rand(-0.02,0.02),
+      radius: def.radius,
+      baseColor: def.baseColor,
+      hasRing: !!def.hasRing,
+      words: []
+    };
+    // generar 20 palabras por planeta, distribuidas en 3 orbits para evitar solapamiento
+    const orbitRadii = [p.radius + 22, p.radius + 40, p.radius + 60];
+    for(let k=0;k<WORDS_PER_PLANET;k++){
+      const orbit = orbitRadii[k % orbitRadii.length];
+      p.words.push({
+        text: wordPool[k % wordPool.length],
+        angle: rand(0, Math.PI*2),
+        radius: orbit,
+        speed: rand(0.004, 0.01), // velocidades variadas
+        scale: 1,
+        zoomTarget: 1,
+        zoomTimer: 0
+      });
+    }
+    planets.push(p);
+  }
+}
+
+/* ---------- EFECTOS: cometa mágico (partículas) ---------- */
+const comets = [];
+function createComet(){
+  comets.push({
+    x: rand(-200, innerWidth),
+    y: rand(-80, innerHeight*0.4),
+    vx: rand(2.0,4.0),
+    vy: rand(0.1,0.6),
+    length: rand(80,180),
+    life: rand(4000,9000),
+    t0: performance.now()
+  });
+}
+for(let i=0;i<2;i++) createComet(); // pocos cometas para rendimiento
+
+/* ---------- DIBUJAR (canvas) ---------- */
+function drawBackground(){
+  // fondo ligero con gradiente sutil
+  const g = ctx.createLinearGradient(0,0,0,innerHeight);
+  g.addColorStop(0, '#020014');
+  g.addColorStop(1, '#000000');
+  ctx.fillStyle = g;
+  ctx.fillRect(0,0,innerWidth,innerHeight);
+  // estrellas (simple, pocos y suaves)
+  ctx.save();
+  for(let i=0;i<120;i++){
+    const sx = (i*9973 % innerWidth) + (i%7); // pseudo-random but stable
+    const sy = ((i*7919) % innerHeight) + (i%5);
+    const r = (i%5 === 0) ? 1.6 : (Math.random()*1.2+0.3);
+    ctx.globalAlpha = 0.6 * (0.5 + 0.5*Math.sin((performance.now()/1000) + i));
+    ctx.fillStyle = '#fff';
+    ctx.beginPath();
+    ctx.arc(sx, sy, r, 0, Math.PI*2);
+    ctx.fill();
+  }
+  ctx.restore();
+  ctx.globalAlpha = 1;
+}
+
+/* draw planet with simple band texture */
+function drawPlanet(p){
+  // body
+  const grad = ctx.createRadialGradient(p.x - p.radius*0.2, p.y - p.radius*0.2, p.radius*0.1, p.x, p.y, p.radius);
+  grad.addColorStop(0, '#fff');
+  grad.addColorStop(0.2, p.baseColor);
+  grad.addColorStop(1, shadeColor(p.baseColor, -30));
+  ctx.fillStyle = grad;
+  ctx.beginPath();
+  ctx.arc(p.x, p.y, p.radius, 0, Math.PI*2);
+  ctx.fill();
+
+  // subtle bands / texture: draw a few translucent arcs
+  ctx.save();
+  for(let b=0;b<5;b++){
+    ctx.beginPath();
+    ctx.strokeStyle = hexToRGBA(shadeColor(p.baseColor, b%2?8:-8), 0.06 + b*0.02);
+    ctx.lineWidth = 6 + b*2;
+    ctx.arc(p.x, p.y, p.radius - (b*2), 0.3, Math.PI*1.3);
+    ctx.stroke();
+  }
+  ctx.restore();
+
+  // ring for Saturn-like
+  if(p.hasRing){
+    ctx.save();
+    ctx.translate(p.x, p.y);
+    ctx.rotate(0.35);
+    ctx.beginPath();
+    ctx.ellipse(0, 0, p.radius*2.2, p.radius*0.5, 0, 0, Math.PI*2);
+    ctx.lineWidth = 3;
+    ctx.strokeStyle = 'rgba(220,200,170,0.35)';
+    ctx.stroke();
+    ctx.restore();
+  }
+
+  // subtle glow
+  ctx.beginPath();
+  const glow = ctx.createRadialGradient(p.x, p.y, p.radius*0.8, p.x, p.y, p.radius*2.6);
+  glow.addColorStop(0, 'rgba(0,0,0,0)');
+  glow.addColorStop(1, 'rgba(20,10,40,0.5)');
+  ctx.fillStyle = glow;
+  ctx.arc(p.x, p.y, p.radius*2.6, 0, Math.PI*2);
+  ctx.fill();
+}
+
+/* draw words around planet (canvas text) */
+function drawWords(p){
+  ctx.font = '14px system-ui, Arial';
+  ctx.textBaseline = 'middle';
+  ctx.textAlign = 'center';
+  p.words.forEach(w=>{
+    // compute position
+    const x = p.x + Math.cos(w.angle) * w.radius;
+    const y = p.y + Math.sin(w.angle) * w.radius;
+    // neon shadow
+    ctx.save();
+    ctx.translate(x, y);
+    // apply zoom scale
+    ctx.scale(w.scale, w.scale);
+    ctx.fillStyle = '#ff69b4';
+    ctx.shadowColor = 'rgba(255,105,180,0.9)';
+    ctx.shadowBlur = 10;
+    ctx.fillText(w.text, 0, 0);
+    ctx.restore();
+  });
+}
+
+/* draw comets */
+function drawComet(c){
+  // core
+  ctx.beginPath();
+  const grad = ctx.createLinearGradient(c.x, c.y, c.x - c.length, c.y - c.length*0.2);
+  grad.addColorStop(0, 'rgba(255,255,255,1)');
+  grad.addColorStop(0.4, 'rgba(180,200,255,0.6)');
+  grad.addColorStop(1, 'rgba(180,200,255,0)');
+  ctx.strokeStyle = grad;
+  ctx.lineWidth = 2.5;
+  ctx.beginPath();
+  ctx.moveTo(c.x, c.y);
+  ctx.lineTo(c.x - c.length, c.y - c.length*0.18);
+  ctx.stroke();
+  // head sparkle
+  ctx.beginPath();
+  ctx.fillStyle = 'rgba(255,255,255,1)';
+  ctx.arc(c.x, c.y, 2.5, 0, Math.PI*2);
+  ctx.fill();
+}
+
+/* ---------- ANIMACIÓN PRINCIPAL ---------- */
+function frame(ts){
+  // frame limiting for mobile: compute delta
+  if (!lastFrame) lastFrame = ts;
+  const delta = ts - lastFrame;
+  if (delta < frameInterval) { requestAnimationFrame(frame); return; }
+  lastFrame = ts;
+
+  // draw
+  drawBackground();
+
+  // update and draw comets
+  for (let i = 0; i < comets.length; i++){
+    const c = comets[i];
+    drawComet(c);
+    c.x += c.vx; c.y += c.vy;
+    if (c.x > innerWidth + 200 || c.y > innerHeight + 200) {
+      // reset slowly
+      comets[i] = { x: rand(-200, -20), y: rand(-200, innerHeight*0.4), vx: rand(2.0,4.0), vy: rand(0.1,0.6), length: rand(80,160), t0: performance.now() };
+    }
+  }
+
+  // planets
+  planets.forEach(p=>{
+    // small gentle movement
+    p.x += p.vx; p.y += p.vy;
+    if (p.x < p.radius + 10 || p.x > innerWidth - p.radius - 10) p.vx *= -1;
+    if (p.y < p.radius + 40 || p.y > innerHeight - p.radius - 40) p.vy *= -1;
+
+    drawPlanet(p);
+
+    // update words
+    p.words.forEach(w=>{
+      w.angle += w.speed;
+      // smooth zoom behaviour
+      if (w.zoomTarget !== w.scale) {
+        const diff = w.zoomTarget - w.scale;
+        w.scale += diff * 0.18; // easing
+        if (Math.abs(diff) < 0.01) w.scale = w.zoomTarget;
+      }
+    });
+
+    // draw words on top of planet
+    drawWords(p);
+  });
+
+  requestAnimationFrame(frame);
+}
+
+/* ---------- INTERACCIÓN: tréboles 🍀 y detección de palabra tocada ---------- */
+function spawnClover(x, y){
+  const el = document.createElement('div');
+  el.className = 'clover';
+  el.textContent = '🍀';
+  el.style.left = (x - 12) + 'px';
+  el.style.top = (y - 16) + 'px';
+  el.style.transform = `translateY(0)`;
+  document.body.appendChild(el);
+  // remove after animation
+  setTimeout(()=>el.remove(), 1400);
+}
+
+// detect nearest word within threshold (touch/click)
+function detectWordAt(cx, cy){
+  let nearest = null;
+  let minDist = 9999;
+  planets.forEach(p=>{
+    p.words.forEach(w=>{
+      const x = p.x + Math.cos(w.angle) * w.radius;
+      const y = p.y + Math.sin(w.angle) * w.radius;
+      const dx = x - cx, dy = y - cy;
+      const d = Math.sqrt(dx*dx + dy*dy);
+      if (d < minDist) { minDist = d; nearest = {planet:p, word:w, x, y, d}; }
+    });
+  });
+  // threshold depends on font size & DPR
+  if (nearest && nearest.d < 36) return nearest; // touched word
+  return null;
+}
+
+/* touch / click handlers */
+function handlePointer(x, y){
+  // spawn clover animation
+  spawnClover(x, y);
+  // find nearby word
+  const hit = detectWordAt(x, y);
+  if (hit) {
+    // toggle zoom target
+    const w = hit.word;
+    w.zoomTarget = (w.zoomTarget > 1.05) ? 1 : 2.2;
+    // small pulse on planet
+    hit.planet.vx *= 1.02; hit.planet.vy *= 1.02;
+  }
+}
+
+let lastTouchTime = 0;
+canvas.addEventListener('touchstart', (ev) => {
+  ev.preventDefault();
+  const t = ev.touches[0];
+  handlePointer(t.clientX, t.clientY);
+  lastTouchTime = Date.now();
+}, {passive:false});
+
+canvas.addEventListener('touchmove', (ev) => {
+  ev.preventDefault();
+  const t = ev.touches[0];
+  spawnClover(t.clientX, t.clientY);
+}, {passive:false});
+
+canvas.addEventListener('click', (ev) => {
+  handlePointer(ev.clientX, ev.clientY);
+});
+
+/* ---------- INICIO de la experiencia (botón) ---------- */
+enterBtn.addEventListener('click', () => {
+  if (started) return;
+  started = true;
+  // start music
+  bgAudio.play().catch(()=>{/* si falla, no bloquear */});
+  // hide button and hint
+  enterBtn.style.display = 'none';
+  enterHint.style.display = 'none';
+  uiBar.style.display = 'flex';
+  // init & animate
+  initLayout();
+  requestAnimationFrame(frame);
+});
+
+/* ---------- helpers ---------- */
+function shadeColor(hex, percent) {
+  // hex to RGB, shift by percent, return hex
+  let f = hex.slice(1), t=0, R=parseInt(f.substring(0,2),16), G=parseInt(f.substring(2,4),16), B=parseInt(f.substring(4,6),16);
+  R = Math.min(255, Math.max(0, R + Math.round(255*percent/100)));
+  G = Math.min(255, Math.max(0, G + Math.round(255*percent/100)));
+  B = Math.min(255, Math.max(0, B + Math.round(255*percent/100)));
+  return '#' + ((1<<24) + (R<<16) + (G<<8) + B).toString(16).slice(1);
+}
+function hexToRGBA(hex, a){ const r=parseInt(hex.slice(1,3),16), g=parseInt(hex.slice(3,5),16), b=parseInt(hex.slice(5,7),16); return `rgba(${r},${g},${b},${a})`; }
+
+/* ---------- adapt on resize ---------- */
+window.addEventListener('resize', ()=>{
+  // adjust canvas and keep DPR limit
+  const newDPR = Math.min(window.devicePixelRatio || 1, 2);
+  canvas.width = Math.floor(window.innerWidth * newDPR);
+  canvas.height = Math.floor(window.innerHeight * newDPR);
+  canvas.style.width = window.innerWidth + 'px';
+  canvas.style.height = window.innerHeight + 'px';
+  ctx.setTransform(1,0,0,1,0,0);
+  ctx.scale(newDPR, newDPR);
+  initLayout();
+});
+
+/* ---------- inicializar (dibujar un frame estático antes de tocar) ---------- */
+initLayout();
+drawBackground();
+planets.forEach(p=>drawPlanet(p));
+planets.forEach(p=>drawWords(p));
+
+</script>
+</body>
+</html>
